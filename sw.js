@@ -1,7 +1,7 @@
 // بيت زينة — service worker: caches the app shell so it opens even with no
 // connection. Network-first for the page itself (so updates land right
 // away when online), falling back to the cache when offline.
-const CACHE_NAME = 'zeina-shell-v2';
+const CACHE_NAME = 'zeina-shell-v3';
 const SHELL_ASSETS = [
   './',
   './index.html',
