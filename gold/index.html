@@ -178,7 +178,7 @@ nav button[aria-current="page"]{color:var(--gold);background:var(--gold-soft)}
 (function(){
 'use strict';
 var KARATS=[24,22,21,18,14,9], CURN={SAR:'ريال',EGP:'جنيه'};
-var cfg={cur:'SAR',ounce:0,usdsar:3.75,usdegp:0,local:{SAR:0,EGP:0},making:{SAR:0,EGP:0},spread:{SAR:0,EGP:0},dewan:{SAR:0,EGP:0},cycFrom:{SAR:'',EGP:''}};
+var cfg={cur:'SAR',ounce:0,usdsar:3.75,usdegp:0,local:{SAR:0,EGP:0},making:{SAR:0,EGP:0},spread:{SAR:0,EGP:0},dewan:{SAR:0,EGP:0},cycFrom:{SAR:'',EGP:''},zk:{nisab:85,method:'jumhur',since:'',paid:{}}};
 var deals=[], pieces=[], tab='home', F=null, SP=null, live={ounce:0,egp:0,at:0,ok:false};
 var dirty=false, syncT=null, lastTs=0;
 
@@ -295,12 +295,106 @@ function cycleStats(C){
 }
 function stockList(c){return pieces.filter(function(p){return p.cur===c&&p.status==='stock'}).sort(function(a,b){return a.date<b.date?1:-1})}
 function pieceMarket(p,c){return n(p.w)*p21buy(c)*(+p.k)/21}
+/* ---------- الزكاة: نصاب بعيار 21 + حول هجري ---------- */
+var HF=null,HFL=null;
+try{HF=new Intl.DateTimeFormat('en-u-ca-islamic-umalqura-nu-latn',{year:'numeric',month:'numeric',day:'numeric',timeZone:'UTC'});
+    HFL=new Intl.DateTimeFormat('ar-SA-u-ca-islamic-umalqura-nu-latn',{day:'numeric',month:'long',year:'numeric',timeZone:'UTC'})}catch(e){}
+function isoD(iso){return new Date(iso+'T12:00:00Z')}
+function addDays(iso,k){var d=isoD(iso);d.setUTCDate(d.getUTCDate()+k);return d.toISOString().slice(0,10)}
+function daysBetween(a,b){return Math.round((isoD(b)-isoD(a))/864e5)}
+function hparts(iso){var o={};HF.formatToParts(isoD(iso)).forEach(function(p){if(p.type!=='literal')o[p.type]=parseInt(p.value,10)});return o}
+function hijri(iso){try{return HFL?HFL.format(isoD(iso)):''}catch(e){return ''}}
+function gdate(iso){return +iso.slice(8)+' '+MONTHS[+iso.slice(5,7)-1]+' '+iso.slice(0,4)}
+function anniv(iso){ /* نفس اليوم بعد سنة هجرية */
+  if(!HF)return addDays(iso,354);
+  var h=hparts(iso),d=addDays(iso,345);
+  for(var i=0;i<20;i++){var q=hparts(d);if(q.year>h.year+1||(q.year===h.year+1&&(q.month>h.month||(q.month===h.month&&q.day>=h.day))))return d;d=addDays(d,1)}
+  return addDays(iso,354);
+}
+function zkEpoch(c){ /* تاريخ بداية امتلاك القطع القديمة */
+  if(cfg.zk.since)return cfg.zk.since;
+  var m=today();deals.forEach(function(d){if(d.cur===c&&d.date<m)m=d.date});pieces.forEach(function(p){if(p.cur===c&&p.srcDeal&&p.date<m)m=p.date});return m;
+}
+function zkTimeline(c){
+  var ch={},ep=zkEpoch(c),sold={};function add(d,v){if(d<ep)d=ep;ch[d]=(ch[d]||0)+v}
+  deals.forEach(function(d){sold[d.id]=d.date});
+  pieces.forEach(function(p){if(p.cur!==c)return;var w=leg21(p);add(p.srcDeal?p.date:ep,w);if(p.status==='sold'&&sold[p.soldDeal])add(sold[p.soldDeal],-w)});
+  deals.forEach(function(d){if(d.cur!==c)return;d.out.forEach(function(o){if(!o.pid){var w=leg21(o);add(ep,w);add(d.date,-w)}})});
+  var t=0;return Object.keys(ch).sort().map(function(k){t+=ch[k];return {d:k,h:r2(t)}});
+}
+function zakat(c){
+  var N=n(cfg.zk.nisab)||85,han=cfg.zk.method==='hanafi',T=zkTimeline(c),td=today(),ev=[],cur=null,E=1e-6;
+  function hAt(d){var h=0;for(var i=0;i<T.length&&T[i].d<=d;i++)h=T[i].h;return h}
+  function nextAbove(from){if(hAt(from)>=N-E)return from;for(var i=0;i<T.length;i++)if(T[i].d>from&&T[i].h>=N-E)return T[i].d;return null}
+  function firstBelow(a,b){for(var i=0;i<T.length;i++)if(T[i].d>a&&T[i].d<=b&&T[i].h<N-E)return T[i].d;return null}
+  var s=T.length?nextAbove(T[0].d):null,g=0;
+  while(s&&s<=td&&g++<300){
+    var due=anniv(s);
+    if(!han){var b=firstBelow(s,due<td?due:td);if(b){s=nextAbove(b);continue}}
+    if(due>td){cur={start:s,due:due,left:daysBetween(td,due)};break}
+    var h=hAt(due);
+    if(h>=N-E){ev.push({start:s,due:due,g:h,zg:r2(h*0.025),paid:cfg.zk.paid[due]||''});s=due}
+    else s=nextAbove(addDays(due,1));
+  }
+  return {N:N,han:han,ev:ev,cur:cur,now:hAt(td),unpaid:ev.filter(function(e){return !e.paid})};
+}
+function zkIcs(Z,c){
+  if(!Z.cur){toast('مفيش حول شغال دلوقتي');return}
+  var d=Z.cur.due.replace(/-/g,''),d2=addDays(Z.cur.due,1).replace(/-/g,''),zg=Z.now*0.025,P=p21(c);
+  var txt=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//gold-ledger//zakat//AR','BEGIN:VEVENT','UID:zakat-'+d+'@gold-ledger','DTSTAMP:'+new Date().toISOString().replace(/[-:]/g,'').slice(0,15)+'Z',
+    'DTSTART;VALUE=DATE:'+d,'DTEND;VALUE=DATE:'+d2,'SUMMARY:موعد زكاة الذهب',
+    'DESCRIPTION:الزكاة التقريبية '+fmt(zg)+' جم عيار 21'+(P?' ≈ '+fmt(zg*P)+' '+CURN[c]:'')+' (حسب رصيدك وقت إنشاء التذكير). افتحي دفتر الذهب للرقم النهائي.',
+    'BEGIN:VALARM','ACTION:DISPLAY','DESCRIPTION:زكاة الذهب بعد أسبوع','TRIGGER:-P7D','END:VALARM',
+    'BEGIN:VALARM','ACTION:DISPLAY','DESCRIPTION:زكاة الذهب بكرة','TRIGGER:-P1D','END:VALARM','END:VEVENT','END:VCALENDAR'].join('\r\n');
+  var b=new Blob([txt],{type:'text/calendar'}),a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='zakat-'+Z.cur.due+'.ics';document.body.appendChild(a);a.click();setTimeout(function(){URL.revokeObjectURL(a.href);a.remove()},500);
+}
+function zkAlert(Z,c){
+  var P=p21(c),o='';
+  if(Z.unpaid.length){var u=Z.unpaid.reduce(function(a,e){return a+e.zg},0);
+    o+='<div class="card" style="border-color:rgba(242,129,122,.5);background:rgba(242,129,122,.08)"><b style="color:var(--neg)">🔔 عليكي زكاة مستحقة لسه ما اتعلّمش إنها اتدفعت</b><div class="note" style="margin-top:4px">'+amt(u,'جم عيار 21',false)+(P?' ≈ '+amt(u*P,CURN[c],false):'')+' · التفاصيل في قسم الزكاة</div></div>'}
+  if(Z.cur&&Z.cur.left<=30&&(!Z.han||Z.now>=Z.N)){
+    o+='<div class="card" style="border-color:rgba(216,174,74,.6);background:var(--gold-soft)"><b style="color:var(--gold-hi)">🔔 موعد الزكاة '+(Z.cur.left===0?'النهارده':'بعد '+Z.cur.left+' يوم')+' · '+gdate(Z.cur.due)+'</b><div class="note" style="margin-top:4px">المتوقع '+amt(Z.now*0.025,'جم',false)+(P?' ≈ '+amt(Z.now*0.025*P,CURN[c],false):'')+'</div></div>'}
+  return o;
+}
+function zkCard(Z,c){
+  var P=p21(c),above=Z.now>=Z.N,zg=Z.now*0.025,cu=Z.cur,sc=Math.max(Z.N*1.5,Z.now);
+  var hawl='';
+  if(cu){
+    var tot=daysBetween(cu.start,cu.due)||1,done=tot-cu.left;
+    hawl='<div class="res">'+
+      '<div><span>بداية الحول</span><span style="text-align:end">'+gdate(cu.start)+'<br><small class="note">'+hijri(cu.start)+'</small></span></div>'+
+      '<div><span>موعد الزكاة</span><span style="text-align:end"><b style="color:var(--gold-hi)">'+gdate(cu.due)+'</b><br><small class="note">'+hijri(cu.due)+'</small></span></div>'+
+      '<div><span>الباقي</span><b>'+cu.left+' يوم</b></div>'+
+      '<div class="tot"><span>الزكاة لو الرصيد فضل كده</span><span style="text-align:end">'+amt(zg,'جم',false)+(P?'<br>'+amt(zg*P,CURN[c],false):'')+'</span></div></div>'+
+      '<div class="meter"><i class="mf" style="width:'+Math.min(100,done/tot*100)+'%"></i></div><div class="meter-l"><span>عدّى '+done+' يوم</span><span>من '+tot+'</span></div>'+
+      (Z.han&&!above?'<p class="note" style="color:var(--neg)">رصيدك دلوقتي تحت النصاب. على رأي الحنفية لازم تكوني فوقه يوم الاستحقاق عشان تجب الزكاة.</p>':'')+
+      (!Z.han?'<p class="note">على رأي الجمهور: لو الرصيد نزل تحت '+fmt(Z.N,0)+' جم قبل الموعد، الحول يتقطع ويبدأ من جديد لما توصلي للنصاب تاني.</p>':'');
+  }else hawl='<p class="note">مفيش حول شغال دلوقتي. الحول هيبدأ أول ما رصيدك يوصل '+fmt(Z.N,0)+' جم عيار 21.</p>';
+  var past=Z.ev.slice().reverse().map(function(e){
+    return '<div class="res"><div><span>حول '+gdate(e.start)+' ← '+gdate(e.due)+'</span>'+(e.paid?'<span class="tag" style="align-self:center;white-space:nowrap;background:rgba(90,209,154,.12);color:var(--pos)">اتدفعت '+gdate(e.paid)+'</span>':'<span class="tag" style="align-self:center;white-space:nowrap;background:rgba(242,129,122,.12);color:var(--neg)">مستحقة</span>')+'</div>'+
+      '<div><span class="note">رصيدك يوم الاستحقاق</span>'+amt(e.g,'جم',false)+'</div>'+
+      '<div><span class="note">الزكاة (2.5%)</span><span style="text-align:end">'+amt(e.zg,'جم عيار 21',false)+(P?'<br><small class="note">≈ '+fmt(e.zg*P)+' '+CURN[c]+' بسعر النهارده</small>':'')+'</span></div>'+
+      '<div style="justify-content:flex-end"><button class="btn sm '+(e.paid?'':'main')+'" data-act="zkpaid" data-due="'+e.due+'">'+(e.paid?'إلغاء علامة الدفع':'تم الدفع ✓')+'</button></div></div>'}).join('');
+  return '<div class="card" id="zkBox"><h2>🕌 الزكاة <span class="tag" style="'+(above?'':'background:rgba(242,129,122,.12);color:var(--neg)')+'">'+(above?'فوق النصاب':'تحت النصاب')+'</span></h2>'+
+    '<div class="grid2"><div><div class="note">رصيدك الآن (مكافئ 21)</div>'+amt(Z.now,'جم',false)+'</div><div><div class="note">النصاب (عيار 21)</div>'+amt(Z.N,'جم',false)+'</div></div>'+
+    '<div class="meter"><i class="mf" style="width:'+Math.min(100,Z.now/sc*100)+'%"></i><b class="mt" style="inset-inline-start:'+(Z.N/sc*100)+'%"></b></div>'+
+    '<div class="meter-l"><span>'+(above?'فوق النصاب بـ '+fmt(Z.now-Z.N)+' جم':'فاضل '+fmt(Z.N-Z.now)+' جم للنصاب')+'</span><span>'+(Z.han?'رأي الحنفية':'رأي الجمهور')+'</span></div>'+
+    hawl+(cu?'<button class="btn sm wide" style="margin-top:10px" data-act="zkics">📅 ضيفي تذكير بالموعد لتقويم الآيفون</button>':'')+
+    (past?'<h2 style="margin-top:16px">أحوال خلصت</h2>'+past:'')+
+    '<details style="margin-top:12px"><summary>إعدادات الزكاة</summary>'+
+     '<div class="row"><div class="f"><label for="zkN">النصاب (جم عيار 21)</label><input id="zkN" inputmode="decimal" value="'+Z.N+'"></div>'+
+     '<div class="f"><label for="zkM">حساب الحول</label><select id="zkM"><option value="jumhur"'+(Z.han?'':' selected')+'>الجمهور (ينقطع لو نزل عن النصاب)</option><option value="hanafi"'+(Z.han?' selected':'')+'>الحنفية (أول الحول وآخره)</option></select></div></div>'+
+     '<div class="f"><label for="zkS">تاريخ امتلاك الشبكة القديمة (اختياري)</label><input id="zkS" type="date" value="'+esc(cfg.zk.since||'')+'"></div>'+
+     '<p class="note">القطع اللي اتضافت للمخزون يدوي من غير عملية شراء، والقطع القديمة اللي اتباعت من غير ما تكون في المخزون، بتتحسب إنها معاكي من '+gdate(zkEpoch(c))+'. عيار 18 بيتحوّل لمكافئ 21. الحول بالتقويم الهجري (أم القرى). لو الذهب بنيّة التجارة ممكن يتزكّى كعروض تجارة مع الكاش، والأفضل تسألي فيها.</p>'+
+    '</details></div>';
+}
+
 
 /* ---------- persistence + sync ---------- */
 function snapshot(){return {v:2,ts:Date.now(),cfg:cfg,deals:deals,pieces:pieces}}
 function applySnapshot(s){
   if(!s)return;
-  if(s.cfg){for(var k in s.cfg){if(k==='local'||k==='making'||k==='spread'||k==='dewan')cfg[k]=Object.assign({SAR:0,EGP:0},s.cfg[k]);else if(k==='cycFrom')cfg[k]=Object.assign({SAR:'',EGP:''},s.cfg[k]);else cfg[k]=s.cfg[k]}}
+  if(s.cfg){for(var k in s.cfg){if(k==='local'||k==='making'||k==='spread'||k==='dewan')cfg[k]=Object.assign({SAR:0,EGP:0},s.cfg[k]);else if(k==='cycFrom')cfg[k]=Object.assign({SAR:'',EGP:''},s.cfg[k]);else if(k==='zk')cfg[k]=Object.assign({nisab:85,method:'jumhur',since:'',paid:{}},s.cfg[k]);else cfg[k]=s.cfg[k]}}
   deals=s.deals||[];pieces=s.pieces||[];lastTs=s.ts||0;
   if(migrateLump())setTimeout(saveAll,0);
 }
@@ -634,8 +728,8 @@ function renderHome(){
   var ms=Object.keys(months).sort().reverse().slice(0,6),mx=Math.max.apply(null,ms.map(function(m){return Math.abs(months[m])}).concat([1]));
   var bars=ms.map(function(m){var v=months[m],mm=m.split('-');return '<div class="bar"><span>'+MONTHS[+mm[1]-1]+' '+mm[0].slice(2)+'</span><span class="t"><i style="width:'+Math.abs(v)/mx*100+'%;background:'+(v<0?'var(--neg)':'var(--gold-grad)')+'"></i></span><span style="text-align:end">'+amt(v,'',true)+'</span></div>'}).join('');
   var mxw=Math.max(openG,w21,1)*1.1;
-  var bin=sbin();
-  $('#v-home').innerHTML=
+  var bin=sbin(),ZKD=zakat(c);
+  $('#v-home').innerHTML=zkAlert(ZKD,c)+
    '<div class="board"><div class="top"><span class="live '+(live.ok?'on':'')+'"><i></i>'+liveTxt+'</span><span>سعر الجرام ('+CURN[c]+')</span></div>'+
    (P?'<div class="big">'+fmt(pk(21,c))+'<small>عيار 21</small></div>'+
      '<div class="cols c3">'+[24,21,18].map(function(k){return '<div><span>عيار '+k+'</span>'+amt(pk(k,c),'',false)+'<em>شراء '+fmt(p21buy(c)*k/21)+'</em></div>'}).join('')+'</div>'+
@@ -643,7 +737,7 @@ function renderHome(){
      '<div class="empty">اكتبي سعر الأونصة من الإعدادات.</div>')+'</div>'+
    '<div class="hero"><div class="lbl">ربح الدورات المقفولة (بيع ← إعادة شراء)</div><div class="big '+cl(CY.profit)+'">'+amt(CY.profit,CURN[c],true)+'</div>'+
    '<div class="sub"><span>'+amt(CY.pg,'جم',true)+'</span><span>·</span><span>'+sg(CY.pct)+'% من الوزن المباع</span><span>·</span><span>'+CY.n+' دورة</span><span>·</span><span>'+L.length+' عملية</span></div>'+
-   '<div class="sub" style="margin-top:4px"><span>ربح القطع المباعة (بالتكلفة): '+amt(prof,'',true)+'</span><span>·</span><span>فرق تقييم المخزون: '+(P?amt(unreal,'',true):'—')+'</span></div></div>'+
+   '<div class="sub" style="margin-top:4px"><span>ربح القطع المباعة (بالتكلفة): '+amt(prof,'',true)+'</span><span>·</span><span>فرق تقييم المخزون: '+(P?amt(unreal,'',true):'—')+'</span></div></div>'+zkCard(ZKD,c)+
    (oc?'<div class="card" style="border-color:rgba(120,160,255,.35)"><h2>دورة مفتوحة · من '+oc.start.slice(8)+' '+MONTHS[+oc.start.slice(5,7)-1]+'</h2>'+
      '<div class="grid2"><div><div class="note">فاضل يرجع (مكافئ 21)</div>'+amt(oc.rem,'جم',false)+'</div><div><div class="note">كاش معلّق</div>'+amt(oc.cash,'',true)+'</div></div>'+
      '<div class="meter"><i class="mf" style="width:'+Math.min(100,oc.inG/oc.outG*100)+'%"></i></div>'+
@@ -804,6 +898,8 @@ document.addEventListener('click',function(e){
   if(b.dataset.cur){if(cfg.cur===b.dataset.cur)return;cfg.cur=b.dataset.cur;saveAll();F=null;newSP();renderAll();return}
   var act=b.dataset.act;if(!act)return;
   if(act==='lv'){logView=b.dataset.v;renderLog();return}
+  if(act==='zkpaid'){var du=b.dataset.due;if(cfg.zk.paid[du])delete cfg.zk.paid[du];else cfg.zk.paid[du]=today();saveAll();renderHome();$('#zkBox').scrollIntoView({block:'center'});return}
+  if(act==='zkics'){zkIcs(zakat(cfg.cur),cfg.cur);return}
   if(act==='mode'){setMode(b.dataset.m);renderAdd();return}
   if(act==='fab'){if(!F||F.id)newForm();renderAdd();showTab('add');return}
   if(act==='add'){F[b.dataset.side].push(newLeg(b.dataset.side));renderAdd();return}
@@ -852,6 +948,7 @@ document.addEventListener('change',function(e){
   if(/^c\d|^cP$/.test(t.id)){runCalc();return}
   if(t.id==='fileIn'){var f=t.files[0];if(!f)return;var rd=new FileReader();rd.onload=function(){try{var s=JSON.parse(String(rd.result).replace(/^\uFEFF/,''));if(!s.deals&&!s.pieces)throw 0;applySnapshot(s);s.ts=Date.now();lastTs=s.ts;saveAll();newForm();renderAll();toast('تم الاسترجاع')}catch(x){toast('ملف غير صالح')}};rd.readAsText(f);return}
   var map={sOz:function(){cfg.ounce=n(t.value)},sSar:function(){cfg.usdsar=n(t.value)},sEgp:function(){cfg.usdegp=n(t.value)},sLoc:function(){cfg.local[c]=n(t.value)},sSp:function(){cfg.spread[c]=n(t.value)},sMk:function(){cfg.making[c]=n(t.value)},sDw:function(){cfg.dewan[c]=n(t.value)}};
+  if(t.id==='zkN'||t.id==='zkM'||t.id==='zkS'){if(t.id==='zkN')cfg.zk.nisab=n(t.value)||85;else if(t.id==='zkM')cfg.zk.method=t.value;else cfg.zk.since=t.value;saveAll();renderHome();var zb=$('#zkBox');if(zb){zb.querySelector('details').open=true;zb.scrollIntoView({block:'center'})}toast('تم الحفظ');return}
   if(map[t.id]){map[t.id]();saveAll();var open=$('#setBox').open;renderHome();$('#setBox').open=open;renderCalc();renderStock();toast('تم الحفظ')}
 });
 
